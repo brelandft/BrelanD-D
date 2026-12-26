@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Users, Map as MapIcon, ScrollText, Skull, Backpack, Sparkles, BookOpen, StickyNote } from "lucide-react";
+import { ArrowLeft, Users, Map as MapIcon, ScrollText, Skull, Backpack, Sparkles, BookOpen, StickyNote, Smile } from "lucide-react";
 import { useFonts, GLOBAL_CSS, T, fontDisplay, fontBody } from "./lib/gameData";
 import {
   loadReferenceData, loadCampaigns, createCampaign, updateCampaign, deleteCampaign,
@@ -15,6 +15,7 @@ import CampaignPicker from "./components/CampaignPicker";
 import CampaignSettings from "./components/CampaignSettings";
 import Roster from "./components/Roster";
 import CharacterSheet from "./components/CharacterSheet";
+import KidView from "./components/KidView";
 import CombatMap from "./components/CombatMap";
 import MapTabs from "./components/MapTabs";
 import MonsterPanel from "./components/MonsterPanel";
@@ -224,6 +225,7 @@ export default function App() {
   const PARTY_TABS = [
     { id: "roster", label: "Roster", icon: Users },
     { id: "sheet", label: "Character Sheet", icon: ScrollText },
+    { id: "kid", label: "Kid View", icon: Smile },
     { id: "map", label: "Map", icon: MapIcon },
     { id: "reference", label: "Reference", icon: BookOpen },
   ];
@@ -290,11 +292,11 @@ export default function App() {
 
           {view === "party" && (
             <div className="flex flex-1 flex-col sm:flex-row">
-              {(tab === "roster" || tab === "sheet") && (
+              {(tab === "roster" || tab === "sheet" || tab === "kid") && (
                 <div className="sm:w-72 w-full flex-shrink-0">
                   <Roster
                     characters={characters} selectedId={selectedId}
-                    onSelect={(id) => { setSelectedId(id); setTab("sheet"); }}
+                    onSelect={(id) => { setSelectedId(id); setTab(tab === "kid" ? "kid" : "sheet"); }}
                     onAdd={handleAddCharacter}
                     campaigns={campaigns} currentCampaignId={campaignId} onImported={handleImportedCharacter}
                   />
@@ -305,6 +307,11 @@ export default function App() {
                   <CharacterSheet character={selected} referenceData={refData} onChanged={handleCharacterChanged} onReferenceDataChanged={handleReferenceDataChanged} />
                 ) : (
                   <div className="p-8"><p style={{ color: T.parchmentDim, ...fontBody }}>Select or add a character from the party list.</p></div>
+                ))}
+                {tab === "kid" && (selected ? (
+                  <KidView character={selected} referenceData={refData} />
+                ) : (
+                  <div className="p-8"><p style={{ color: T.parchmentDim, ...fontBody, fontSize: "22px" }}>Tap your hero on the left!</p></div>
                 ))}
                 {tab === "roster" && (
                   <div className="p-8 max-w-lg">

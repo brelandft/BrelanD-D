@@ -221,6 +221,26 @@ export async function uploadMapImage(file) {
   return data.publicUrl;
 }
 
+// Character portraits: stored at a fixed path per character in the existing
+// "maps" bucket (no DB column or migration needed). The public URL is
+// deterministic, so any device can show it; a version number kept in
+// localStorage busts the browser cache after a re-upload on this device.
+export function portraitUrl(characterId) {
+  const { data } = supabase.storage.from("maps").getPublicUrl(`portraits/${characterId}.jpg`);
+  let v = "";
+  try { v = localStorage.getItem(`portrait_v_${characterId}`) || ""; } catch { /* ignore */ }
+  return v ? `${data.publicUrl}?v=${v}` : data.publicUrl;
+}
+
+export async function uploadCharacterPortrait(characterId, blob) {
+  const { error } = await supabase.storage.from("maps").upload(`portraits/${characterId}.jpg`, blob, {
+    upsert: true, contentType: "image/jpeg", cacheControl: "60",
+  });
+  if (error) throw error;
+  try { localStorage.setItem(`portrait_v_${characterId}`, String(Date.now())); } catch { /* ignore */ }
+  return portraitUrl(characterId);
+}
+
 // ---------- session notes / encounters ----------
 
 export async function loadCampaignNotes(campaignId) {
