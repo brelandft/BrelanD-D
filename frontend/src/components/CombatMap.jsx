@@ -112,7 +112,10 @@ export default function CombatMap({ map, canEdit, onMapChanged, onTokensChanged,
           {map.tokens.map((t) => {
             const isMonster = t.entity_type === "monster_instance";
             const image = isMonster ? monsterImageFor(t.sprite_key) : classImageFor(t.sprite_key);
-            const backdropColor = isMonster ? T.blood : (COLOR_HEX[t.sprite_color] || T.blood);
+            // Monster tokens default to red (hostile). A custom token color (e.g. green for
+            // an ally or companion) overrides it; deployMonster's default red stays hostile.
+            const isHostileDefault = !t.color || t.color === "#a13d2e";
+            const backdropColor = isMonster ? (isHostileDefault ? T.blood : t.color) : (COLOR_HEX[t.sprite_color] || T.blood);
             const stats = statsById[t.entity_id];
             return (
               <div key={t.id}
