@@ -485,3 +485,17 @@ export async function saveDmPin(pin) {
     .upsert({ key: "dm_pin", value: pin, updated_at: new Date().toISOString() });
   if (error) throw error;
 }
+
+// ---------- "live map" the DM is showing the players (shared, no migration needed) ----------
+
+export async function loadLiveMap(campaignId) {
+  const { data, error } = await supabase.from("app_settings").select("value").eq("key", `live_map:${campaignId}`).maybeSingle();
+  if (error) throw error;
+  return data?.value ?? null;
+}
+export async function saveLiveMap(campaignId, mapId) {
+  const { error } = await supabase
+    .from("app_settings")
+    .upsert({ key: `live_map:${campaignId}`, value: mapId, updated_at: new Date().toISOString() });
+  if (error) throw error;
+}

@@ -20,7 +20,7 @@ function TokenHpEditor({ token, onApply, onClose }) {
   );
 }
 
-export default function CombatMap({ map, canEdit, onMapChanged, onTokensChanged, onCharacterHpChanged }) {
+export default function CombatMap({ map, canEdit, onMapChanged, onTokensChanged, onCharacterHpChanged, interactingRef }) {
   const containerRef = useRef(null);
   const fileInputRef = useRef(null);
   const [showGrid, setShowGrid] = useState(false);
@@ -28,6 +28,12 @@ export default function CombatMap({ map, canEdit, onMapChanged, onTokensChanged,
   const [uploading, setUploading] = useState(false);
   const [editingHpTokenId, setEditingHpTokenId] = useState(null);
   const [statsById, setStatsById] = useState({});
+
+  // Tell the live-refresh poller not to swap data out from under a drag or an open HP box.
+  useEffect(() => {
+    if (interactingRef) interactingRef.current = !!(dragId || editingHpTokenId);
+    return () => { if (interactingRef) interactingRef.current = false; };
+  }, [dragId, editingHpTokenId, interactingRef]);
 
   const tokenKey = (map?.tokens || []).map((t) => t.entity_id).join(",");
   useEffect(() => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Users, Map as MapIcon, ScrollText, Skull, Backpack, Sparkles, BookOpen, StickyNote, Smile } from "lucide-react";
 import { useFonts, GLOBAL_CSS, T, fontDisplay, fontBody } from "./lib/gameData";
 import {
@@ -6,6 +6,7 @@ import {
   loadCharacters, createCharacter, deleteCharacter,
   loadMaps, createMap, deleteMap, renameMap, addToken, loadDmPin, syncTokenHp,
   loadCampaignNotes, createCampaignNote, updateCampaignNote, deleteCampaignNote,
+  loadLiveMap, saveLiveMap,
 } from "./lib/api";
 import "./styles.css";
 
@@ -34,6 +35,15 @@ function enrichCharacter(c, refData) {
   };
 }
 
+const NAV_KEY = "party_nav_v1";
+const DM_FLAG = "party_dm_unlocked";
+function readNav() {
+  try { return JSON.parse(localStorage.getItem(NAV_KEY) || "null"); } catch { return null; }
+}
+function sortTokens(list) {
+  return (list || []).map((m) => ({ ...m, tokens: [...(m.tokens || [])].sort((a, b) => (a.id < b.id ? -1 : 1)) }));
+}
+
 export default function App() {
   useFonts();
   const [view, setView] = useState("landing"); // landing | dm-gate | campaign-select | party | dm
@@ -51,6 +61,12 @@ export default function App() {
   const [maps, setMaps] = useState([]);
   const [activeMapId, setActiveMapId] = useState(null);
   const [notes, setNotes] = useState([]);
+  const [liveMapId, setLiveMapId] = useState(null);
+
+  // Live-refresh bookkeeping (see the polling effects below).
+  const interactingRef = useRef(false);   // true while the DM drags a token / edits HP
+  const lastLocalRef = useRef(0);         // when this device last changed the map itself
+  const mapsJsonRef = useRef("");
 
   const [loading, setLoading] = useState(true);
   const [campaignLoading, setCampaignLoading] = useState(false);
@@ -65,6 +81,16 @@ export default function App() {
         setCampaigns(camps);
         setDmPin(pin);
         setConnectionStatus({ ok: true, message: `Connected — ${rd.races.length} races, ${rd.classes.length} classes loaded.` });
+
+        // Put people back where they were after a refresh.
+        const nav = readNav();
+        if (nav && nav.campaignId && camps.some((c) => c.id === nav.campaignId)) {
+          let dmOk = true;
+          try { dmOk = sessionStorage.getItem(DM_FLAG) === "1"; } catch { dmOk = false; }
+          if (nav.view === "party" || (nav.view === "dm" && dmOk)) {
+            await enterCampaign(nav.campaignId, nav.view, rd, nav);
+          }
+        }
       } catch (err) {
         setConnectionStatus({ ok: false, message: `Couldn't reach Supabase: ${err.message}` });
       } finally {
@@ -73,24 +99,92 @@ export default function App() {
     })();
   }, []);
 
-  async function enterCampaign(id) {
+  // Remember where each person is, so a refresh doesn't dump them on the title screen.
+  useEffect(() => {
+    if (loading || campaignLoading) return;
+    try {
+      if ((view === "party" || view === "dm") && campaignId) {
+        localStorage.setItem(NAV_KEY, JSON.stringify({ view, campaignId, tab, dmTab, selectedId, activeMapId }));
+      } else if (view === "landing" || view === "campaign-select") {
+        localStorage.removeItem(NAV_KEY);
+      }
+    } catch { /* private mode etc. - persistence is a nice-to-have */ }
+  }, [loading, campaignLoading, view, campaignId, tab, dmTab, selectedId, activeMapId]);
+
+  useEffect(() => { mapsJsonRef.current = JSON.stringify(sortTokens(maps)); }, [maps]);
+
+  // LIVE MAP: every ~3s, pull the latest maps/tokens (and which map the DM is showing).
+  const onMapScreen = (view === "party" && tab === "map") || (view === "dm" && dmTab === "map");
+  useEffect(() => {
+    if (!campaignId || !onMapScreen) return undefined;
+    let stop = false;
+    async function tick() {
+      if (stop || document.hidden || interactingRef.current) return;
+      const t0 = Date.now();
+      try {
+        const [fresh, live] = await Promise.all([
+          loadMaps(campaignId),
+          view === "party" ? loadLiveMap(campaignId) : Promise.resolve(undefined),
+        ]);
+        // Skip if this device just changed something (its own write may still be in flight).
+        if (stop || interactingRef.current || lastLocalRef.current > t0 - 2500) return;
+        const norm = sortTokens(fresh);
+        if (JSON.stringify(norm) !== mapsJsonRef.current) setMaps(norm);
+        if (live !== undefined) setLiveMapId(live);
+      } catch { /* a hiccup just means we try again in 3s */ }
+    }
+    const id = setInterval(tick, 3000);
+    const onVis = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { stop = true; clearInterval(id); document.removeEventListener("visibilitychange", onVis); };
+  }, [campaignId, onMapScreen, view]);
+
+  // Kid View / roster: keep HP and gear fresh when someone else (the DM) changes them.
+  const charsRef = useRef("");
+  useEffect(() => { charsRef.current = JSON.stringify(characters); }, [characters]);
+  const watchChars = view === "party" && (tab === "kid" || tab === "roster");
+  useEffect(() => {
+    if (!campaignId || !watchChars || !refData) return undefined;
+    let stop = false;
+    async function tick() {
+      if (stop || document.hidden) return;
+      try {
+        const fresh = (await loadCharacters(campaignId)).map((c) => enrichCharacter(c, refData));
+        if (!stop && JSON.stringify(fresh) !== charsRef.current) setCharacters(fresh);
+      } catch { /* try again next time */ }
+    }
+    const id = setInterval(tick, 5000);
+    return () => { stop = true; clearInterval(id); };
+  }, [campaignId, watchChars, refData]);
+
+  async function enterCampaign(id, role = pendingRole, rd = refData, restore = null) {
     setCampaignId(id);
+    setPendingRole(role);
     setCampaignLoading(true);
     setSelectedId(null);
     try {
-      const [chars, mapList, noteList] = await Promise.all([loadCharacters(id), loadMaps(id), loadCampaignNotes(id)]);
-      setCharacters(chars.map((c) => enrichCharacter(c, refData)));
+      const [chars, mapList, noteList, live] = await Promise.all([
+        loadCharacters(id), loadMaps(id), loadCampaignNotes(id), loadLiveMap(id).catch(() => null),
+      ]);
+      setLiveMapId(live);
+      setCharacters(chars.map((c) => enrichCharacter(c, rd)));
       let finalMaps = mapList;
       if (finalMaps.length === 0) {
         const created = await createMap(id, "Battle Map");
         finalMaps = [created];
       }
       setMaps(finalMaps);
-      setActiveMapId(finalMaps[0].id);
+      const wanted = restore && finalMaps.find((m) => m.id === restore.activeMapId);
+      setActiveMapId((wanted || finalMaps[0]).id);
       setNotes(noteList);
+      if (restore) {
+        if (restore.tab) setTab(restore.tab);
+        if (restore.dmTab) setDmTab(restore.dmTab);
+        if (restore.selectedId && chars.some((c) => c.id === restore.selectedId)) setSelectedId(restore.selectedId);
+      }
     } finally {
       setCampaignLoading(false);
-      setView(pendingRole);
+      setView(role);
     }
   }
 
@@ -188,10 +282,18 @@ export default function App() {
 
   // ---------- map helpers ----------
   const activeMap = maps.find((m) => m.id === activeMapId) || null;
+  // What the players see: the map the DM chose to show (or the first map until one is chosen).
+  const liveMap = maps.find((m) => m.id === liveMapId) || maps[0] || null;
+  async function handleShowToPlayers(mapId) {
+    setLiveMapId(mapId);
+    try { await saveLiveMap(campaignId, mapId); } catch (err) { alert(`Couldn't update what the players see: ${err.message}`); }
+  }
   function updateMapTokens(mapId, tokens) {
+    lastLocalRef.current = Date.now();
     setMaps((prev) => prev.map((m) => (m.id === mapId ? { ...m, tokens } : m)));
   }
   function updateMapFields(mapId, fields) {
+    lastLocalRef.current = Date.now();
     setMaps((prev) => prev.map((m) => (m.id === mapId ? { ...m, ...fields } : m)));
   }
   async function handleCreateMap() {
@@ -249,7 +351,7 @@ export default function App() {
       )}
 
       {view === "dm-gate" && (
-        <PinGate hasPin={!!dmPin} onSuccess={async () => { setDmPin(await loadDmPin()); setView("campaign-select"); }} onBack={() => setView("landing")} />
+        <PinGate hasPin={!!dmPin} onSuccess={async () => { try { sessionStorage.setItem(DM_FLAG, "1"); } catch { /* ignore */ } setDmPin(await loadDmPin()); setView("campaign-select"); }} onBack={() => setView("landing")} />
       )}
 
       {view === "campaign-select" && (
@@ -324,8 +426,10 @@ export default function App() {
                 )}
                 {tab === "map" && (
                   <>
-                    <MapTabs maps={maps} activeMapId={activeMapId} onSelect={setActiveMapId} onCreate={handleCreateMap} onDelete={handleDeleteMap} onRename={handleRenameMap} />
-                    <CombatMap map={activeMap} canEdit={view === "dm"} onMapChanged={(m) => updateMapFields(m.id, m)} onTokensChanged={(tokens) => updateMapTokens(activeMap.id, tokens)} onCharacterHpChanged={handleCharacterHpChangedFromMap} />
+                    <div className="px-4 py-1.5 text-sm" style={{ color: T.parchmentDim, ...fontBody }}>
+                      🔴 Live: <b style={{ color: T.parchment }}>{liveMap?.name}</b> · follows the DM automatically
+                    </div>
+                    <CombatMap map={liveMap} canEdit={false} onMapChanged={() => {}} onTokensChanged={() => {}} onCharacterHpChanged={handleCharacterHpChangedFromMap} />
                   </>
                 )}
                 {tab === "reference" && <PartyReference />}
@@ -347,7 +451,15 @@ export default function App() {
               {dmTab === "map" && (
                 <>
                   <MapTabs maps={maps} activeMapId={activeMapId} onSelect={setActiveMapId} onCreate={handleCreateMap} onDelete={handleDeleteMap} onRename={handleRenameMap} />
-                  <CombatMap map={activeMap} canEdit={view === "dm"} onMapChanged={(m) => updateMapFields(m.id, m)} onTokensChanged={(tokens) => updateMapTokens(activeMap.id, tokens)} onCharacterHpChanged={handleCharacterHpChangedFromMap} />
+                  <div className="px-4 py-1.5 text-sm flex items-center gap-3 flex-wrap" style={{ color: T.parchmentDim, ...fontBody }}>
+                    <span>🔴 Players are seeing: <b style={{ color: T.parchment }}>{liveMap?.name}</b></span>
+                    {activeMap && liveMap && activeMap.id !== liveMap.id && (
+                      <button onClick={() => handleShowToPlayers(activeMap.id)} className="rounded px-3 py-1" style={{ background: T.mossDim, color: T.parchment }}>
+                        Show "{activeMap.name}" to players
+                      </button>
+                    )}
+                  </div>
+                  <CombatMap map={activeMap} canEdit={view === "dm"} interactingRef={interactingRef} onMapChanged={(m) => updateMapFields(m.id, m)} onTokensChanged={(tokens) => updateMapTokens(activeMap.id, tokens)} onCharacterHpChanged={handleCharacterHpChangedFromMap} />
                 </>
               )}
               {dmTab === "items" && <ItemsPanel />}
